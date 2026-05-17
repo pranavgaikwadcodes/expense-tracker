@@ -4,6 +4,7 @@ import BudgetBar from "../components/BudgetBar";
 import { getEarnings, getExpenses } from "../lib/api";
 import { getMonthBounds, fmtDate, fmtAmount } from "../lib/utils";
 import { computeBudget, computeHealthScore, HEALTH_STYLE } from "../lib/budget";
+import { useApp } from "../context/AppContext";
 import type { View } from "../App";
 import type { Earning, Expense } from "../types";
 
@@ -48,6 +49,7 @@ function mergeActivity(earnings: Earning[], expenses: Expense[]): ActivityRow[] 
 
 export default function Dashboard({ onNavigate }: Props) {
   const { start: monthStart, end: monthEnd, label: monthLabel } = useMemo(getMonthBounds, []);
+  const { refreshKey, currency } = useApp();
 
   const [earnings, setEarnings] = useState<Earning[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
@@ -63,14 +65,12 @@ export default function Dashboard({ onNavigate }: Props) {
       })
       .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
-  }, [monthStart, monthEnd]);
+  }, [monthStart, monthEnd, refreshKey]);
 
   const budget = computeBudget(earnings, expenses);
   const health = computeHealthScore(budget);
   const activity = mergeActivity(earnings, expenses);
   const style = health ? HEALTH_STYLE[health.statusKey] : null;
-
-  // ── stat values ─────────────────────────────────────────────────────────────
 
   const totalEarnings = budget.income;
   const totalExpenses = budget.totalExpenses;
@@ -126,7 +126,7 @@ export default function Dashboard({ onNavigate }: Props) {
           >
             <p className="text-xs font-medium uppercase tracking-wide text-gray-400">{label}</p>
             <p className={`mt-2 text-2xl font-bold ${color} ${loading ? "opacity-30" : ""}`}>
-              {loading ? "—" : fmtAmount(value)}
+              {loading ? "—" : fmtAmount(value, currency)}
             </p>
             <p className="mt-0.5 text-xs text-gray-400">{sub}</p>
           </div>
@@ -165,19 +165,22 @@ export default function Dashboard({ onNavigate }: Props) {
           ) : (
             <div className="space-y-4">
               <BudgetBar
-                label="Needs (essentials)"
+                label="Needs"
+                hint="Essentials, debt, tax & essential subscriptions · target ≤50%"
                 actualPct={budget.needsPct}
                 targetPct={50}
                 amount={budget.needsAmt}
               />
               <BudgetBar
-                label="Wants & subscriptions"
+                label="Wants"
+                hint="Discretionary & lifestyle subscriptions · target ≤30%"
                 actualPct={budget.wantsPct}
                 targetPct={30}
                 amount={budget.wantsAmt}
               />
               <BudgetBar
                 label="Investments"
+                hint="Wealth-building & savings · target ≥20%"
                 actualPct={budget.investmentsPct}
                 targetPct={20}
                 amount={budget.investmentsAmt}
@@ -186,7 +189,6 @@ export default function Dashboard({ onNavigate }: Props) {
             </div>
           )}
 
-          {/* Alerts */}
           {health && health.alerts.length > 0 && (
             <div className="mt-4 space-y-1.5 border-t border-gray-100 pt-4">
               {health.alerts.map((a) => (
@@ -238,7 +240,7 @@ export default function Dashboard({ onNavigate }: Props) {
                     }`}
                   >
                     {row.positive ? "+" : "−"}
-                    {fmtAmount(row.amount)}
+                    {fmtAmount(row.amount, currency)}
                   </span>
                 </li>
               ))}

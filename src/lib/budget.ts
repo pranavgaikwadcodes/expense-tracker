@@ -6,11 +6,11 @@ export interface BudgetBreakdown {
   income: number;
   totalExpenses: number;
   netBalance: number;
-  /** "need" spending */
+  /** need + debt + tax + essential subscriptions */
   needsAmt: number;
-  /** "want" + "subscription" spending (both are discretionary) */
+  /** want + lifestyle subscriptions (and unclassified subscriptions) */
   wantsAmt: number;
-  /** "investment" spending */
+  /** investment */
   investmentsAmt: number;
   needsPct: number;
   wantsPct: number;
@@ -61,19 +61,50 @@ export const HEALTH_STYLE: Record<
 
 // ── Computation ───────────────────────────────────────────────────────────────
 
+/**
+ * Buckets expenses into the three 50/30/20 categories:
+ *
+ *  Needs  (50 %) — need · debt · tax · subscription[essential]
+ *  Wants  (30 %) — want · subscription[lifestyle] · subscription[null]
+ *  Invest (20 %) — investment
+ *
+ * Unclassified subscriptions (subscription_type = null, legacy data) fall
+ * into Wants as the conservative default.
+ */
 export function computeBudget(earnings: Earning[], expenses: Expense[]): BudgetBreakdown {
   const income = earnings.reduce((s, e) => s + e.amount, 0);
   const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0);
 
-  const byType: Record<string, number> = {};
-  for (const e of expenses) {
-    byType[e.category_type] = (byType[e.category_type] ?? 0) + e.amount;
-  }
+  let needsAmt = 0;
+  let wantsAmt = 0;
+  let investmentsAmt = 0;
 
-  const needsAmt = byType["need"] ?? 0;
-  // Subscriptions are treated as wants in 50/30/20 since they are discretionary
-  const wantsAmt = (byType["want"] ?? 0) + (byType["subscription"] ?? 0);
-  const investmentsAmt = byType["investment"] ?? 0;
+  for (const e of expenses) {
+    switch (e.category_type) {
+      case "need":
+      case "debt":
+      case "tax":
+        needsAmt += e.amount;
+        break;
+
+      case "subscription":
+        if (e.subscription_type === "essential") {
+          needsAmt += e.amount;
+        } else {
+          // "lifestyle" or null (legacy) → Wants
+          wantsAmt += e.amount;
+        }
+        break;
+
+      case "want":
+        wantsAmt += e.amount;
+        break;
+
+      case "investment":
+        investmentsAmt += e.amount;
+        break;
+    }
+  }
 
   const pct = (n: number) => (income > 0 ? (n / income) * 100 : 0);
 
@@ -99,7 +130,7 @@ export function computeHealthScore(bd: BudgetBreakdown): HealthScore | null {
   if (bd.wantsPct > 30) {
     score -= Math.min(40, (bd.wantsPct - 30) * 2);
     alerts.push(
-      `Wants & subscriptions are ${bd.wantsPct.toFixed(0)}% of income — target is ≤30%`,
+      `Wants & lifestyle spending are ${bd.wantsPct.toFixed(0)}% of income — target is ≤30%`,
     );
   }
   if (bd.investmentsPct < 20) {
@@ -109,7 +140,7 @@ export function computeHealthScore(bd: BudgetBreakdown): HealthScore | null {
   if (bd.needsPct > 50) {
     score -= Math.min(20, bd.needsPct - 50);
     alerts.push(
-      `Essential expenses are ${bd.needsPct.toFixed(0)}% of income — target is ≤50%`,
+      `Needs, debt & essential costs are ${bd.needsPct.toFixed(0)}% of income — target is ≤50%`,
     );
   }
   if (bd.totalExpenses > bd.income) {

@@ -20,9 +20,29 @@ import {
   type RangePreset,
 } from "../lib/utils";
 import { computeBudget, computeHealthScore, HEALTH_STYLE } from "../lib/budget";
-import type { Earning, Expense, CategoryType } from "../types";
+import { useApp } from "../context/AppContext";
+import type { Earning, Expense } from "../types";
 
 // ── constants ─────────────────────────────────────────────────────────────────
+
+interface BreakdownItem {
+  key: string;
+  label: string;
+  badgeClass: string;
+  barClass: string;
+  total: number;
+}
+
+const BREAKDOWN_META: Record<string, { label: string; badgeClass: string; barClass: string }> = {
+  need:                   { label: "Need",                     badgeClass: "bg-blue-100 text-blue-700",      barClass: "bg-blue-400" },
+  want:                   { label: "Want",                     badgeClass: "bg-purple-100 text-purple-700",  barClass: "bg-purple-400" },
+  investment:             { label: "Investment",               badgeClass: "bg-emerald-100 text-emerald-700",barClass: "bg-emerald-400" },
+  subscription_essential: { label: "Subscription · Essential", badgeClass: "bg-sky-100 text-sky-700",        barClass: "bg-sky-400" },
+  subscription_lifestyle: { label: "Subscription · Lifestyle", badgeClass: "bg-violet-100 text-violet-700", barClass: "bg-violet-400" },
+  subscription:           { label: "Subscription",             badgeClass: "bg-amber-100 text-amber-700",    barClass: "bg-amber-400" },
+  debt:                   { label: "Debt",                     badgeClass: "bg-orange-100 text-orange-700",  barClass: "bg-orange-400" },
+  tax:                    { label: "Tax",                      badgeClass: "bg-slate-100 text-slate-600",    barClass: "bg-slate-400" },
+};
 
 const PRESETS: { key: RangePreset; label: string }[] = [
   { key: "this_week", label: "This Week" },
@@ -31,19 +51,21 @@ const PRESETS: { key: RangePreset; label: string }[] = [
   { key: "custom", label: "Custom" },
 ];
 
-const CATEGORY_BADGE: Record<CategoryType, string> = {
-  need: "bg-blue-100 text-blue-700",
-  want: "bg-purple-100 text-purple-700",
-  investment: "bg-emerald-100 text-emerald-700",
-  subscription: "bg-amber-100 text-amber-700",
-};
+type ChartView = "both" | "expenses" | "earnings";
+
+const CHART_VIEWS: { key: ChartView; label: string }[] = [
+  { key: "both", label: "Combined" },
+  { key: "expenses", label: "Expenses Only" },
+  { key: "earnings", label: "Earnings Only" },
+];
 
 // ── chart tooltip ─────────────────────────────────────────────────────────────
 
-function ChartTooltip({ active, payload, label }: {
+function ChartTooltip({ active, payload, label, currency }: {
   active?: boolean;
   payload?: { name: string; value: number; color: string }[];
   label?: string;
+  currency: string;
 }) {
   if (!active || !payload?.length) return null;
   return (
@@ -53,7 +75,7 @@ function ChartTooltip({ active, payload, label }: {
         <div key={p.name} className="flex items-center gap-2">
           <span className="h-2 w-2 rounded-full" style={{ background: p.color }} />
           <span className="capitalize text-gray-600">{p.name}:</span>
-          <span className="font-semibold text-gray-800">{fmtAmount(p.value)}</span>
+          <span className="font-semibold text-gray-800">{fmtAmount(p.value, currency)}</span>
         </div>
       ))}
     </div>
@@ -64,10 +86,12 @@ function ChartTooltip({ active, payload, label }: {
 
 export default function Analytics() {
   const { start: monthStart, end: monthEnd, label: monthLabel } = useMemo(getMonthBounds, []);
+  const { refreshKey, currency } = useApp();
 
   const [preset, setPreset] = useState<RangePreset>("this_month");
   const [customFrom, setCustomFrom] = useState(monthStart);
   const [customTo, setCustomTo] = useState(todayStr());
+  const [chartView, setChartView] = useState<ChartView>("both");
 
   const { from, to } = useMemo(() => {
     if (preset === "custom") return { from: customFrom, to: customTo };
@@ -76,7 +100,6 @@ export default function Analytics() {
 
   const [earnings, setEarnings] = useState<Earning[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
-  // Health score is always for the current month, independent of chart range
   const [monthEarnings, setMonthEarnings] = useState<Earning[]>([]);
   const [monthExpenses, setMonthExpenses] = useState<Expense[]>([]);
   const [loading, setLoading] = useState(false);
@@ -101,39 +124,52 @@ export default function Analytics() {
     } finally {
       setLoading(false);
     }
-  }, [from, to, monthStart, monthEnd]);
+  }, [from, to, monthStart, monthEnd, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  useEffect(() => { load(); }, [load]);
 
   // ── derived data ─────────────────────────────────────────────────────────────
 
-  const trendData = useMemo(() => buildTrendData(earnings, expenses, from, to), [earnings, expenses, from, to]);
+  const trendData = useMemo(
+    () => buildTrendData(earnings, expenses, from, to),
+    [earnings, expenses, from, to]
+  );
 
-  // X-axis: show fewer ticks for long ranges
   const xInterval = trendData.length <= 7 ? 0 : trendData.length <= 14 ? 1 : 3;
 
-  const yFmt = (v: number) =>
-    v === 0 ? "$0" : v >= 1000 ? `$${(v / 1000).toFixed(1)}k` : `$${v.toFixed(0)}`;
+  const yFmt = (v: number) => {
+    if (!Number.isFinite(v) || v === 0) return fmtAmount(0, currency).replace(/\d/g, "0");
+    return v >= 1000
+      ? `${fmtAmount(v / 1000, currency).replace(/\.00$/, "")}k`
+      : fmtAmount(v, currency).replace(/\.00$/, "");
+  };
 
-  // Category breakdown from filtered range
-  const byCategory = useMemo(() => {
+  const byCategory = useMemo((): BreakdownItem[] => {
     const map: Record<string, number> = {};
     for (const e of expenses) {
-      map[e.category_type] = (map[e.category_type] ?? 0) + e.amount;
+      const key = e.category_type === "subscription" && e.subscription_type
+        ? `subscription_${e.subscription_type}`
+        : e.category_type;
+      map[key] = (map[key] ?? 0) + e.amount;
     }
     return Object.entries(map)
-      .map(([type, total]) => ({ type: type as CategoryType, total }))
+      .map(([key, total]) => ({
+        key,
+        label: BREAKDOWN_META[key]?.label ?? key,
+        badgeClass: BREAKDOWN_META[key]?.badgeClass ?? "bg-gray-100 text-gray-600",
+        barClass: BREAKDOWN_META[key]?.barClass ?? "bg-gray-400",
+        total,
+      }))
       .sort((a, b) => b.total - a.total);
   }, [expenses]);
 
   const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0);
 
-  // Health score uses current MONTH data (not the range filter)
   const monthBudget = computeBudget(monthEarnings, monthExpenses);
   const health = computeHealthScore(monthBudget);
   const hStyle = health ? HEALTH_STYLE[health.statusKey] : null;
+
+  const isEmptyChart = trendData.every((p) => p.earnings === 0 && p.expenses === 0);
 
   return (
     <div className="p-8">
@@ -147,16 +183,11 @@ export default function Analytics() {
         <div className="flex items-center gap-2">
           <div className="flex overflow-hidden rounded-lg border border-gray-200 bg-white">
             {PRESETS.map(({ key, label }) => (
-              <button
-                key={key}
-                onClick={() => setPreset(key)}
+              <button key={key} onClick={() => setPreset(key)}
                 className={[
                   "px-3 py-1.5 text-xs font-medium transition-colors",
-                  preset === key
-                    ? "bg-indigo-600 text-white"
-                    : "text-gray-600 hover:bg-gray-50",
-                ].join(" ")}
-              >
+                  preset === key ? "bg-indigo-600 text-white" : "text-gray-600 hover:bg-gray-50",
+                ].join(" ")}>
                 {label}
               </button>
             ))}
@@ -164,19 +195,11 @@ export default function Analytics() {
 
           {preset === "custom" && (
             <div className="flex items-center gap-1.5">
-              <input
-                type="date"
-                value={customFrom}
-                onChange={(e) => setCustomFrom(e.target.value)}
-                className="rounded-lg border border-gray-200 px-2 py-1.5 text-xs text-gray-700 focus:border-indigo-400 focus:outline-none"
-              />
+              <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)}
+                className="rounded-lg border border-gray-200 px-2 py-1.5 text-xs text-gray-700 focus:border-indigo-400 focus:outline-none" />
               <span className="text-xs text-gray-400">to</span>
-              <input
-                type="date"
-                value={customTo}
-                onChange={(e) => setCustomTo(e.target.value)}
-                className="rounded-lg border border-gray-200 px-2 py-1.5 text-xs text-gray-700 focus:border-indigo-400 focus:outline-none"
-              />
+              <input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)}
+                className="rounded-lg border border-gray-200 px-2 py-1.5 text-xs text-gray-700 focus:border-indigo-400 focus:outline-none" />
             </div>
           )}
         </div>
@@ -190,17 +213,39 @@ export default function Analytics() {
 
       {/* ── Trend chart ── */}
       <div className="mb-5 rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-gray-700">Earnings vs. Expenses</h2>
-          <div className="flex gap-4 text-xs text-gray-500">
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block h-2.5 w-2.5 rounded-sm bg-rose-400" />
-              Expenses
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block h-0.5 w-4 rounded bg-indigo-500" />
-              Earnings
-            </span>
+        {/* Chart header: legend + view toggle */}
+        <div className="mb-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <h2 className="text-sm font-semibold text-gray-700">Earnings vs. Expenses</h2>
+            <div className="flex gap-3 text-xs text-gray-500">
+              {(chartView === "both" || chartView === "expenses") && (
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-2.5 rounded-sm bg-rose-400" />
+                  Expenses
+                </span>
+              )}
+              {(chartView === "both" || chartView === "earnings") && (
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block h-0.5 w-4 rounded bg-indigo-500" />
+                  Earnings
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Chart view toggle */}
+          <div className="flex overflow-hidden rounded-lg border border-gray-200 bg-gray-50">
+            {CHART_VIEWS.map(({ key, label }) => (
+              <button key={key} onClick={() => setChartView(key)}
+                className={[
+                  "px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap",
+                  chartView === key
+                    ? "bg-white text-gray-800 shadow-sm"
+                    : "text-gray-500 hover:text-gray-700",
+                ].join(" ")}>
+                {label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -208,7 +253,7 @@ export default function Analytics() {
           <div className="flex h-48 items-center justify-center">
             <p className="text-sm text-gray-400">Loading…</p>
           </div>
-        ) : trendData.every((p) => p.earnings === 0 && p.expenses === 0) ? (
+        ) : isEmptyChart ? (
           <div className="flex h-48 items-center justify-center text-center">
             <div>
               <p className="text-sm font-medium text-gray-400">No data for this period</p>
@@ -219,37 +264,18 @@ export default function Analytics() {
           <ResponsiveContainer width="100%" height={210}>
             <ComposedChart data={trendData} margin={{ top: 4, right: 16, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" vertical={false} />
-              <XAxis
-                dataKey="label"
-                tick={{ fontSize: 10, fill: "#9ca3af" }}
-                axisLine={false}
-                tickLine={false}
-                interval={xInterval}
-              />
-              <YAxis
-                tick={{ fontSize: 10, fill: "#9ca3af" }}
-                axisLine={false}
-                tickLine={false}
-                tickFormatter={yFmt}
-                width={52}
-              />
-              <Tooltip content={<ChartTooltip />} />
-              <Bar
-                dataKey="expenses"
-                fill="#fb7185"
-                radius={[3, 3, 0, 0]}
-                maxBarSize={36}
-                name="Expenses"
-              />
-              <Line
-                dataKey="earnings"
-                type="monotone"
-                stroke="#6366f1"
-                strokeWidth={2}
-                dot={{ fill: "#6366f1", r: 2.5, strokeWidth: 0 }}
-                activeDot={{ r: 4 }}
-                name="Earnings"
-              />
+              <XAxis dataKey="label" tick={{ fontSize: 10, fill: "#9ca3af" }}
+                axisLine={false} tickLine={false} interval={xInterval} />
+              <YAxis tick={{ fontSize: 10, fill: "#9ca3af" }} axisLine={false}
+                tickLine={false} tickFormatter={yFmt} width={52} />
+              <Tooltip content={<ChartTooltip currency={currency} />} />
+              {(chartView === "both" || chartView === "expenses") && (
+                <Bar dataKey="expenses" fill="#fb7185" radius={[3, 3, 0, 0]} maxBarSize={36} name="Expenses" />
+              )}
+              {(chartView === "both" || chartView === "earnings") && (
+                <Line dataKey="earnings" type="monotone" stroke="#6366f1" strokeWidth={2}
+                  dot={{ fill: "#6366f1", r: 2.5, strokeWidth: 0 }} activeDot={{ r: 4 }} name="Earnings" />
+              )}
             </ComposedChart>
           </ResponsiveContainer>
         )}
@@ -285,25 +311,9 @@ export default function Analytics() {
             </p>
           ) : (
             <div className="space-y-4">
-              <BudgetBar
-                label="Needs — essentials (target ≤50%)"
-                actualPct={monthBudget.needsPct}
-                targetPct={50}
-                amount={monthBudget.needsAmt}
-              />
-              <BudgetBar
-                label="Wants & subscriptions (target ≤30%)"
-                actualPct={monthBudget.wantsPct}
-                targetPct={30}
-                amount={monthBudget.wantsAmt}
-              />
-              <BudgetBar
-                label="Investments (target ≥20%)"
-                actualPct={monthBudget.investmentsPct}
-                targetPct={20}
-                amount={monthBudget.investmentsAmt}
-                higherIsBetter
-              />
+              <BudgetBar label="Needs" hint="Essentials, debt, tax & essential subscriptions · target ≤50%" actualPct={monthBudget.needsPct} targetPct={50} amount={monthBudget.needsAmt} />
+              <BudgetBar label="Wants" hint="Discretionary & lifestyle subscriptions · target ≤30%" actualPct={monthBudget.wantsPct} targetPct={30} amount={monthBudget.wantsAmt} />
+              <BudgetBar label="Investments" hint="Wealth-building & savings · target ≥20%" actualPct={monthBudget.investmentsPct} targetPct={20} amount={monthBudget.investmentsAmt} higherIsBetter />
             </div>
           )}
 
@@ -341,26 +351,22 @@ export default function Analytics() {
             </div>
           ) : (
             <ul className="divide-y divide-gray-50">
-              {byCategory.map(({ type, total }) => {
+              {byCategory.map(({ key, label, badgeClass, barClass, total }) => {
                 const pct = totalExpenses > 0 ? (total / totalExpenses) * 100 : 0;
                 return (
-                  <li key={type} className="px-5 py-3">
+                  <li key={key} className="px-5 py-3">
                     <div className="mb-1.5 flex items-center justify-between">
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${CATEGORY_BADGE[type]}`}
-                      >
-                        {type.charAt(0).toUpperCase() + type.slice(1)}
+                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${badgeClass}`}>
+                        {label}
                       </span>
                       <div className="text-right">
-                        <span className="text-sm font-semibold text-gray-800">
-                          {fmtAmount(total)}
-                        </span>
+                        <span className="text-sm font-semibold text-gray-800">{fmtAmount(total, currency)}</span>
                         <span className="ml-1.5 text-xs text-gray-400">{pct.toFixed(0)}%</span>
                       </div>
                     </div>
                     <div className="h-1.5 overflow-hidden rounded-full bg-gray-100">
                       <div
-                        className="h-full rounded-full bg-gray-400 transition-all duration-500"
+                        className={`h-full rounded-full transition-all duration-500 ${barClass}`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>

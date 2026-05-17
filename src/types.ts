@@ -15,7 +15,16 @@ export interface NewEarning {
   notes: string | null;
 }
 
-export type CategoryType = "need" | "want" | "investment" | "subscription";
+export type CategoryType =
+  | "need"
+  | "want"
+  | "investment"
+  | "subscription"
+  | "debt"
+  | "tax";
+
+/** Only meaningful when category_type === "subscription". */
+export type SubscriptionType = "essential" | "lifestyle";
 
 export interface Expense {
   id: number;
@@ -26,6 +35,7 @@ export interface Expense {
   notes: string | null;
   is_recurring: boolean;
   frequency: string | null;
+  subscription_type: SubscriptionType | null;
 }
 
 export interface NewExpense {
@@ -36,6 +46,7 @@ export interface NewExpense {
   notes: string | null;
   is_recurring: boolean;
   frequency: string | null;
+  subscription_type: string | null;
 }
 
 export interface CategoryBreakdown {

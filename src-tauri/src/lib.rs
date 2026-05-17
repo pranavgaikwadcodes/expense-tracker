@@ -8,7 +8,11 @@ mod db;
 mod error;
 mod models;
 
-use commands::{add_earning, add_expense, get_dashboard_analytics, get_earnings, get_expenses};
+use commands::{
+    add_earning, add_expense, backup_database, delete_earning, delete_expense,
+    get_dashboard_analytics, get_earnings, get_expenses, get_setting, load_backup_database,
+    reset_all_data, set_setting, update_earning, update_expense,
+};
 use db::AppState;
 
 #[tauri::command]
@@ -20,6 +24,7 @@ fn greet(name: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
             fs::create_dir_all(&app_data_dir)?;
@@ -48,10 +53,19 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             greet,
             add_expense,
+            update_expense,
+            delete_expense,
             get_expenses,
             add_earning,
+            update_earning,
+            delete_earning,
             get_earnings,
             get_dashboard_analytics,
+            get_setting,
+            set_setting,
+            backup_database,
+            load_backup_database,
+            reset_all_data,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -64,8 +64,20 @@ export function fmtDate(d: string): string {
   });
 }
 
-export function fmtAmount(n: number): string {
-  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
+/** Symbols for quick display in form inputs. Populated for the most common codes. */
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  USD: "$", EUR: "€", GBP: "£", INR: "₹", JPY: "¥",
+  CAD: "CA$", AUD: "A$", CHF: "Fr", CNY: "¥", MXN: "MX$",
+  BRL: "R$", SGD: "S$",
+};
+
+export function currencySymbol(currency: string): string {
+  return CURRENCY_SYMBOLS[currency] ?? currency;
+}
+
+export function fmtAmount(n: number, currency = "USD"): string {
+  const safe = Number.isFinite(n) ? n : 0;
+  return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(safe);
 }
 
 // ── Trend data ────────────────────────────────────────────────────────────────

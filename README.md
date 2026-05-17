@@ -6,11 +6,14 @@ A local-first desktop expense tracker built with **Tauri v2**, **React 19**, **T
 
 ## Features
 
-- **Earnings log** — record income by source with optional category and notes; filter by date range
-- **Expense logger** — categorise spending as Need / Want / Investment / Subscription with optional recurrence tracking
-- **Dashboard** — monthly stat cards, recent activity feed, and a live 50/30/20 financial health score
-- **Analytics** — earnings-vs-expenses trend chart (This Week / Last Week / This Month / Custom range) and per-category expense breakdown
-- **50/30/20 budget scoring** — automatic health badge (Excellent → Critical) with tailored alerts when spending drifts outside target thresholds
+- **Earnings log** — record income by source with optional category and notes; filter by any date range; edit and delete entries
+- **Expense logger** — categorise spending across 6 types (Need, Want, Investment, Subscription, Debt, Tax) with contextual category suggestions, optional recurrence tracking, and edit/delete support
+- **Subscription subtypes** — subscriptions are further split into Essential (counts toward Needs) and Lifestyle (counts toward Wants), reflected in both logging and analytics
+- **Dashboard** — monthly stat cards (earnings, expenses, net balance), recent activity feed, and a live 50/30/20 financial health score with bucket hints
+- **Analytics** — earnings-vs-expenses trend chart with Combined / Expenses Only / Earnings Only toggle; This Week / Last Week / This Month / Custom date range picker; expense breakdown by type including subscription subtypes
+- **50/30/20 budget scoring** — automatic health badge (Excellent → Critical) with per-bucket hints and tailored alerts when spending drifts outside target thresholds
+- **Currency support** — 12 currencies with locale-aware formatting; persisted per-device in the settings table
+- **Data management** — export a portable backup (SQLite VACUUM INTO), import/restore a backup, and reset all data from the Settings page
 
 ---
 
@@ -25,6 +28,7 @@ A local-first desktop expense tracker built with **Tauri v2**, **React 19**, **T
 | Charts | recharts |
 | Database | SQLite via sqlx 0.8 (bundled, no install required) |
 | Migrations | sqlx embedded migrations (run automatically on launch) |
+| File dialogs | tauri-plugin-dialog |
 
 ---
 
@@ -32,36 +36,42 @@ A local-first desktop expense tracker built with **Tauri v2**, **React 19**, **T
 
 ```
 expense-tracker/
-├── src/                        # React frontend
+├── src/                              # React frontend
 │   ├── components/
-│   │   ├── BudgetBar.tsx       # 50/30/20 progress bar
-│   │   ├── Modal.tsx           # Reusable dialog
-│   │   └── Sidebar.tsx         # Navigation sidebar
+│   │   ├── BudgetBar.tsx             # 50/30/20 progress bar with hint + target marker
+│   │   ├── Modal.tsx                 # Scrollable dialog with sticky header
+│   │   └── Sidebar.tsx               # Navigation sidebar
+│   ├── context/
+│   │   └── AppContext.tsx            # Global refreshKey, invalidate(), currency
 │   ├── lib/
-│   │   ├── api.ts              # Tauri invoke wrappers
-│   │   ├── budget.ts           # 50/30/20 scoring logic
-│   │   └── utils.ts            # Date helpers, formatters, trend builder
+│   │   ├── api.ts                    # Tauri invoke wrappers
+│   │   ├── budget.ts                 # 50/30/20 bucketing + health score
+│   │   └── utils.ts                  # Date helpers, formatters, trend builder
 │   ├── pages/
 │   │   ├── Dashboard.tsx
 │   │   ├── Earnings.tsx
 │   │   ├── ExpenseLogger.tsx
-│   │   └── Analytics.tsx
-│   ├── types.ts                # Shared TypeScript types
+│   │   ├── Analytics.tsx
+│   │   └── Settings.tsx
+│   ├── types.ts                      # Shared TypeScript types
 │   └── App.tsx
-├── src-tauri/                  # Rust backend
+├── src-tauri/                        # Rust backend
 │   ├── src/
-│   │   ├── commands/           # Tauri IPC commands
-│   │   │   ├── analytics.rs
-│   │   │   ├── earnings.rs
-│   │   │   └── expenses.rs
-│   │   ├── db.rs               # AppState (SqlitePool)
-│   │   ├── error.rs            # Serialisable AppError
-│   │   ├── models.rs           # Rust data structs
-│   │   └── lib.rs              # App entry point + setup
-│   ├── migrations/             # SQL migration files (run on startup)
+│   │   ├── commands/                 # Tauri IPC commands
+│   │   │   ├── analytics.rs          # get_dashboard_analytics
+│   │   │   ├── data.rs               # backup / restore / reset
+│   │   │   ├── earnings.rs           # CRUD for earnings
+│   │   │   ├── expenses.rs           # CRUD for expenses
+│   │   │   └── settings.rs           # get_setting / set_setting
+│   │   ├── db.rs                     # AppState (SqlitePool)
+│   │   ├── error.rs                  # Serialisable AppError
+│   │   ├── models.rs                 # Rust data structs
+│   │   └── lib.rs                    # App entry point + plugin registration
+│   ├── migrations/                   # SQL migration files (run on startup)
 │   │   ├── ...001_create_earnings.sql
 │   │   ├── ...002_create_expenses.sql
-│   │   └── ...003_create_settings.sql
+│   │   ├── ...003_create_settings.sql
+│   │   └── ...004_expand_expense_taxonomy.sql
 │   └── Cargo.toml
 └── package.json
 ```
@@ -87,11 +97,17 @@ Migrations run on every launch and are idempotent — sqlx tracks applied migrat
 earnings (id, amount, source, date, category, notes)
 
 -- Spending records
-expenses (id, amount, date, category_type, custom_category, notes, is_recurring, frequency)
--- category_type: 'need' | 'want' | 'investment' | 'subscription'
+expenses (
+  id, amount, date,
+  category_type,      -- 'need' | 'want' | 'investment' | 'subscription' | 'debt' | 'tax'
+  custom_category,
+  notes,
+  is_recurring, frequency,
+  subscription_type   -- 'essential' | 'lifestyle' (required when category_type = 'subscription')
+)
 
--- Key-value app settings (reserved for future use)
-settings (key, value)
+-- Key-value app settings (currency, etc.)
+settings (key UNIQUE, value)
 ```
 
 ---
@@ -121,17 +137,41 @@ npm run tauri build
 
 ## IPC Commands
 
-All Tauri commands are async and return serialised errors as strings on failure.
+All Tauri commands are async and return serialised errors as strings on failure. Date arguments use ISO-8601 format (`YYYY-MM-DD`); passing `null` removes the filter.
+
+### Earnings
 
 | Command | Arguments | Returns |
 |---|---|---|
-| `add_earning` | `NewEarning` | `Earning` |
 | `get_earnings` | `from?: string, to?: string` | `Earning[]` |
-| `add_expense` | `NewExpense` | `Expense` |
-| `get_expenses` | `from?: string, to?: string` | `Expense[]` |
-| `get_dashboard_analytics` | — | `DashboardAnalytics` |
+| `add_earning` | `NewEarning` | `Earning` |
+| `update_earning` | `id: number, NewEarning` | `Earning` |
+| `delete_earning` | `id: number` | — |
 
-Date arguments use ISO-8601 format (`YYYY-MM-DD`). Passing `null` removes the filter.
+### Expenses
+
+| Command | Arguments | Returns |
+|---|---|---|
+| `get_expenses` | `from?: string, to?: string` | `Expense[]` |
+| `add_expense` | `NewExpense` | `Expense` |
+| `update_expense` | `id: number, NewExpense` | `Expense` |
+| `delete_expense` | `id: number` | — |
+
+### Analytics & Settings
+
+| Command | Arguments | Returns |
+|---|---|---|
+| `get_dashboard_analytics` | — | `DashboardAnalytics` |
+| `get_setting` | `key: string` | `string \| null` |
+| `set_setting` | `key: string, value: string` | — |
+
+### Data Management
+
+| Command | Arguments | Description |
+|---|---|---|
+| `backup_database` | `dest_path: string` | Exports a portable copy via `VACUUM INTO` |
+| `load_backup_database` | `src_path: string` | Atomically replaces current data from a backup file |
+| `reset_all_data` | — | Deletes all earnings and expenses (settings preserved) |
 
 ---
 

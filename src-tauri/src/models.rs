@@ -12,6 +12,10 @@ pub struct Expense {
     pub notes: Option<String>,
     pub is_recurring: bool,
     pub frequency: Option<String>,
+    /// Only set when `category_type` is "subscription".
+    /// "essential" → counted in the Needs (50 %) bucket.
+    /// "lifestyle"  → counted in the Wants (30 %) bucket.
+    pub subscription_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -23,6 +27,7 @@ pub struct NewExpense {
     pub notes: Option<String>,
     pub is_recurring: bool,
     pub frequency: Option<String>,
+    pub subscription_type: Option<String>,
 }
 
 // ── Earnings ──────────────────────────────────────────────────────────────────

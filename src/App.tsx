@@ -4,10 +4,12 @@ import Dashboard from "./pages/Dashboard";
 import Earnings from "./pages/Earnings";
 import ExpenseLogger from "./pages/ExpenseLogger";
 import Analytics from "./pages/Analytics";
+import Settings from "./pages/Settings";
+import { AppProvider } from "./context/AppContext";
 
-export type View = "dashboard" | "earnings" | "expenses" | "analytics";
+export type View = "dashboard" | "earnings" | "expenses" | "analytics" | "settings";
 
-export default function App() {
+function AppShell() {
   const [view, setView] = useState<View>("dashboard");
 
   function renderPage() {
@@ -20,6 +22,8 @@ export default function App() {
         return <ExpenseLogger />;
       case "analytics":
         return <Analytics />;
+      case "settings":
+        return <Settings />;
     }
   }
 
@@ -28,5 +32,13 @@ export default function App() {
       <Sidebar active={view} onChange={setView} />
       <main className="flex-1 overflow-y-auto">{renderPage()}</main>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppProvider>
+      <AppShell />
+    </AppProvider>
   );
 }

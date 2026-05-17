@@ -1,4 +1,4 @@
-import { LayoutDashboard, TrendingUp, Receipt, BarChart2 } from "lucide-react";
+import { LayoutDashboard, TrendingUp, Receipt, BarChart2, Settings2 } from "lucide-react";
 import type { View } from "../App";
 
 interface NavItem {
@@ -50,9 +50,21 @@ export default function Sidebar({ active, onChange }: SidebarProps) {
         })}
       </nav>
 
-      {/* Footer */}
-      <div className="border-t border-gray-100 px-5 py-4">
-        <p className="text-xs text-gray-400">v0.1.0</p>
+      {/* Settings at the bottom */}
+      <div className="border-t border-gray-100 px-3 py-3">
+        <button
+          onClick={() => onChange("settings")}
+          className={[
+            "flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
+            active === "settings"
+              ? "bg-indigo-50 text-indigo-700"
+              : "text-gray-600 hover:bg-gray-100 hover:text-gray-900",
+          ].join(" ")}
+        >
+          <Settings2 size={17} />
+          Settings
+        </button>
+        <p className="mt-2 px-3 text-xs text-gray-400">v0.1.0</p>
       </div>
     </aside>
   );
