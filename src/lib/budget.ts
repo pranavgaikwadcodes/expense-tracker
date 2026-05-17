@@ -1,0 +1,142 @@
+import type { Earning, Expense } from "../types";
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export interface BudgetBreakdown {
+  income: number;
+  totalExpenses: number;
+  netBalance: number;
+  /** "need" spending */
+  needsAmt: number;
+  /** "want" + "subscription" spending (both are discretionary) */
+  wantsAmt: number;
+  /** "investment" spending */
+  investmentsAmt: number;
+  needsPct: number;
+  wantsPct: number;
+  investmentsPct: number;
+}
+
+export type StatusKey = "excellent" | "good" | "fair" | "overspending" | "critical";
+
+export interface HealthScore {
+  score: number;
+  label: string;
+  statusKey: StatusKey;
+  alerts: string[];
+}
+
+// ── Style map (all class strings must be literal for Tailwind scanning) ───────
+
+export const HEALTH_STYLE: Record<
+  StatusKey,
+  { badge: string; scoreText: string; barBg: string }
+> = {
+  excellent: {
+    badge: "border border-emerald-200 bg-emerald-50 text-emerald-700",
+    scoreText: "text-emerald-600",
+    barBg: "bg-emerald-500",
+  },
+  good: {
+    badge: "border border-green-200 bg-green-50 text-green-700",
+    scoreText: "text-green-600",
+    barBg: "bg-green-500",
+  },
+  fair: {
+    badge: "border border-amber-200 bg-amber-50 text-amber-700",
+    scoreText: "text-amber-600",
+    barBg: "bg-amber-500",
+  },
+  overspending: {
+    badge: "border border-orange-200 bg-orange-50 text-orange-700",
+    scoreText: "text-orange-600",
+    barBg: "bg-orange-500",
+  },
+  critical: {
+    badge: "border border-red-200 bg-red-50 text-red-700",
+    scoreText: "text-red-600",
+    barBg: "bg-red-500",
+  },
+};
+
+// ── Computation ───────────────────────────────────────────────────────────────
+
+export function computeBudget(earnings: Earning[], expenses: Expense[]): BudgetBreakdown {
+  const income = earnings.reduce((s, e) => s + e.amount, 0);
+  const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0);
+
+  const byType: Record<string, number> = {};
+  for (const e of expenses) {
+    byType[e.category_type] = (byType[e.category_type] ?? 0) + e.amount;
+  }
+
+  const needsAmt = byType["need"] ?? 0;
+  // Subscriptions are treated as wants in 50/30/20 since they are discretionary
+  const wantsAmt = (byType["want"] ?? 0) + (byType["subscription"] ?? 0);
+  const investmentsAmt = byType["investment"] ?? 0;
+
+  const pct = (n: number) => (income > 0 ? (n / income) * 100 : 0);
+
+  return {
+    income,
+    totalExpenses,
+    netBalance: income - totalExpenses,
+    needsAmt,
+    wantsAmt,
+    investmentsAmt,
+    needsPct: pct(needsAmt),
+    wantsPct: pct(wantsAmt),
+    investmentsPct: pct(investmentsAmt),
+  };
+}
+
+export function computeHealthScore(bd: BudgetBreakdown): HealthScore | null {
+  if (bd.income === 0) return null;
+
+  let score = 100;
+  const alerts: string[] = [];
+
+  if (bd.wantsPct > 30) {
+    score -= Math.min(40, (bd.wantsPct - 30) * 2);
+    alerts.push(
+      `Wants & subscriptions are ${bd.wantsPct.toFixed(0)}% of income — target is ≤30%`,
+    );
+  }
+  if (bd.investmentsPct < 20) {
+    score -= Math.min(35, (20 - bd.investmentsPct) * 1.75);
+    alerts.push(`Investments are ${bd.investmentsPct.toFixed(0)}% of income — target is ≥20%`);
+  }
+  if (bd.needsPct > 50) {
+    score -= Math.min(20, bd.needsPct - 50);
+    alerts.push(
+      `Essential expenses are ${bd.needsPct.toFixed(0)}% of income — target is ≤50%`,
+    );
+  }
+  if (bd.totalExpenses > bd.income) {
+    score -= 15;
+    alerts.push("Total expenses exceed income this period");
+  }
+
+  score = Math.max(0, Math.round(score));
+
+  let statusKey: StatusKey;
+  let label: string;
+  if (score >= 85) {
+    statusKey = "excellent";
+    label = "Excellent";
+  } else if (score >= 65) {
+    statusKey = "good";
+    label = "Good";
+  } else if (score >= 45) {
+    statusKey = "fair";
+    label = "Fair";
+  } else if (score >= 25) {
+    statusKey = "overspending";
+    label = "Overspending Alert";
+  } else {
+    statusKey = "critical";
+    label = "Critical";
+  }
+
+  return { score, label, statusKey, alerts };
+}

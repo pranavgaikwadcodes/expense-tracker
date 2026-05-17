@@ -1,0 +1,9 @@
+@import "tailwindcss";
+
+/* Ensure the app fills the full Tauri window */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
